@@ -1,0 +1,3 @@
+The audit table should follow an append-only design. The application should be permitted to insert new audit records but should not be allowed to update or delete existing records. This ensures the integrity of the audit trail and minimizes the risk of unauthorized modification or deletion.
+
+Any data purging or archival operations should be governed by the firm's data retention policy and performed through a separately authorized process.
