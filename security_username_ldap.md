@@ -3,7 +3,7 @@
 主要涉及两个安全风险：
 
 - **LDAP injection**：LDAP 注入攻击。
-- **Directory enumeration**：通过查询目录服务枚举用户账号，获取本不应该暴露的用户信息。
+- **Directory enumeration**：通过查询目录服务枚举用户账号，获取本不应该暴露的用户信息。 /ɪˌnuː.məˈreɪ.ʃən/
 
 建议在刚才的 production release review meeting 中，介绍完 SQL Injection 的修复之后，自然过渡到这个更新。
 
