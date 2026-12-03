@@ -44,7 +44,7 @@ To address this issue, we've replaced the string concatenation approach with par
 
 Instead of embedding user input directly into the SQL statement, we now pass the input as separate parameters.
 
-This ensures that bound input values are treated as data rather than executable SQL code, which helps mitigate the risk of SQL injection.
+This ensures that bound input values are treated as data rather than executable SQL code, which helps mitigate /ˈmɪt̬.ə.ɡeɪt/ the risk of SQL injection.
 
 The change is primarily focused on improving security without altering the existing business logic or expected application behavior.
 
