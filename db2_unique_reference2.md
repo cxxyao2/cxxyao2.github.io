@@ -227,3 +227,361 @@ GENERATED ALWAYS AS (
 **针对你的 Audit Table，我推荐使用 Identity PK + DB2 Sequence + FINAL TABLE。**
 
 不需要额外的表，不需要 UPDATE，不需要 Scheduled Job，也不需要 Java 层面的并发控制。整个功能只需要一次数据库 SQL 调用。
+
+可以。**DB2 Sequence 支持手动重置，也支持达到最大值后自动循环。** 不需要删除并重新创建 Sequence。
+
+## **1. 手动重置 Sequence**
+
+```
+ALTER SEQUENCE QUERY_REF_SEQ
+    RESTART WITH 1;
+```
+
+下一次执行：
+
+```
+VALUES NEXT VALUE FOR QUERY_REF_SEQ;
+```
+
+就会返回 `1`。
+
+也可以重置为任意合法的指定数字：
+
+```
+ALTER SEQUENCE QUERY_REF_SEQ
+    RESTART WITH 500;
+```
+
+下一次返回 `500`，再下一次返回 `501`。
+
+重置 Sequence 不会修改 Audit Table 中已经保存的记录。
+
+## **2. 自动循环重置**
+
+创建 Sequence 时设置 `CYCLE`：
+
+```
+CREATE SEQUENCE QUERY_REF_SEQ
+    AS INTEGER
+    START WITH 1
+    INCREMENT BY 1
+    MINVALUE 1
+    MAXVALUE 999999
+    CYCLE
+    NO CACHE
+    ORDER;
+```
+
+执行效果：
+
+| 当前值 | 下一个值 |
+| ------ | -------- |
+| 999997 | 999998   |
+| 999998 | 999999   |
+| 999999 | 1        |
+| 1      | 2        |
+
+DB2 会自动完成循环，不需要 Java 干预。
+
+## **3. 每天凌晨自动重置**
+
+如果你希望每天从 `000001` 开始，可以通过企业现有的 Job Scheduler，在每天凌晨执行：
+
+```
+ALTER SEQUENCE QUERY_REF_SEQ RESTART WITH 1;
+```
+
+例如每天凌晨 `00:00` 执行一次。
+
+| 日期       | QUERY_REFERENCE |
+| ---------- | --------------- |
+| 2026-12-16 | 20261216-000001 |
+| 2026-12-16 | 20261216-000002 |
+| 2026-12-16 | 20261216-000003 |
+| 2026-12-17 | 20261217-000001 |
+| 2026-12-17 | 20261217-000002 |
+
+不过需要处理凌晨查询与重置操作之间的并发问题，并确保重置任务只执行一次。DB2 Sequence 本身没有按照日期自动重置的属性。
+
+## **4. 针对你的项目，我建议不主动重置**
+
+因为你的需求是 Audit Table，并且不要求每天严格从 `000001` 开始，所以建议：
+
+- 使用独立的 DB2 Sequence。
+- 设置 `MAXVALUE 999999` 和 `CYCLE`。
+- 使用 `UNIQUE` constraint 保护 `QUERY_REFERENCE`。
+- 不需要额外的 Table。
+- 不需要 Scheduled Job。
+- 不需要 UPDATE。
+- 不需要 Java 管理序列状态。
+
+需要注意的是，事务回滚也会消耗 Sequence 数值，因此循环后理论上仍可能在同一天发生冲突，需要处理唯一约束异常。
+
+只要业务允许跳号，这种设计就比较简单，维护成本也低。
+
+DB2 Sequence **只有在执行&#x20;**`NEXT VALUE FOR`**&#x20;时才会自动增加**，并不是每次 INSERT 或 SELECT 都会增加。
+
+假设创建了以下 Sequence：
+
+```
+CREATE SEQUENCE QUERY_REF_SEQ
+    START WITH 1
+    INCREMENT BY 1;
+```
+
+## **1. 哪些操作会使 Sequence 增加？**
+
+### **情况 A：直接获取下一个值**
+
+```
+VALUES NEXT VALUE FOR QUERY_REF_SEQ;
+```
+
+每执行一次，就消耗一个序号。
+
+```
+第一次执行：1
+第二次执行：2
+第三次执行：3
+```
+
+### **情况 B：在 INSERT 中使用**
+
+```
+INSERT INTO QUERY_AUDIT (
+    QUERY_REFERENCE,
+    CREATED_BY
+)
+VALUES (
+    VARCHAR_FORMAT(CURRENT DATE, 'YYYYMMDD')
+    || '-'
+    || DIGITS(DECIMAL(NEXT VALUE FOR QUERY_REF_SEQ, 6, 0)),
+    'John'
+);
+```
+
+每插入一条记录，就会获取一个新的 Sequence 值。
+
+### **情况 C：获取序号后，Transaction Rollback**
+
+```
+VALUES NEXT VALUE FOR QUERY_REF_SEQ;
+-- 返回 4
+
+ROLLBACK;
+
+VALUES NEXT VALUE FOR QUERY_REF_SEQ;
+-- 返回 5，而不是 4
+```
+
+**Sequence 不受事务回滚影响。** 已经分配出去的数字不会被收回。
+
+## **2. 哪些操作不会使 Sequence 增加？**
+
+| 操作                           | Sequence 是否增加    |
+| ------------------------------ | -------------------- |
+| 普通 SELECT 查询               | 否                   |
+| 普通 INSERT（未引用 Sequence） | 否                   |
+| 普通 UPDATE                    | 否                   |
+| 普通 DELETE                    | 否                   |
+| `NEXT VALUE FOR`               | 是                   |
+| `PREVIOUS VALUE FOR`           | 否                   |
+| COMMIT                         | 否                   |
+| ROLLBACK                       | 否                   |
+| Java Backend 重启              | 不会因重启而主动增加 |
+
+其中：
+
+```
+VALUES PREVIOUS VALUE FOR QUERY_REF_SEQ;
+```
+
+获取当前数据库连接中最近一次分配的 Sequence 值，不会产生新的序号。该连接必须已经获取过该 Sequence 的值。
+
+## **3. 多个 Java Backend 实例同时调用呢？**
+
+Java Instance A
+
+NEXT VALUE
+
+Java Instance B
+
+NEXT VALUE
+
+Java Instance C
+
+NEXT VALUE
+
+**DB2 — QUERY_REF_SEQ**
+
+数据库统一管理序号分配
+
+Instance A
+
+# **101**
+
+Instance B
+
+# **102**
+
+Instance C
+
+# **103**
+
+示例分配顺序，实际哪个实例先获得号码取决于并发执行顺序。
+
+DB2 自动处理并发访问。在序列未循环或重置的情况下，不会将同一个序号分配给两个请求。
+
+不需要 Java 使用 `synchronized`、`AtomicInteger` 或其他锁机制。
+
+## **4. 对于你的 Audit Table**
+
+你只需要在 INSERT SQL 中使用：
+
+```
+NEXT VALUE FOR QUERY_REF_SEQ
+```
+
+这样，每次保存 Audit Record 时，DB2 就会分别完成：
+
+- Identity 自动生成 Primary Key。
+- Sequence 自动生成业务流水号。
+- 拼接日期并补齐六位数字。
+- 一次 INSERT 保存所有字段。
+
+两个自动递增机制完全独立，互不影响。
+
+**Sequence 可以理解为一个由 DB2 持久化管理、支持并发访问的全局计数器。** 只要没有其他程序调用这个 Sequence，它就只会在你的审计记录 INSERT 尝试获取序号时递增。即使 INSERT 最终失败，也可能消耗序号。
+DB2 Sequence **只有在执行&#x20;**`NEXT VALUE FOR`**&#x20;时才会自动增加**，并不是每次 INSERT 或 SELECT 都会增加。
+
+假设创建了以下 Sequence：
+
+```
+CREATE SEQUENCE QUERY_REF_SEQ
+    START WITH 1
+    INCREMENT BY 1;
+```
+
+## **1. 哪些操作会使 Sequence 增加？**
+
+### **情况 A：直接获取下一个值**
+
+```
+VALUES NEXT VALUE FOR QUERY_REF_SEQ;
+```
+
+每执行一次，就消耗一个序号。
+
+```
+第一次执行：1
+第二次执行：2
+第三次执行：3
+```
+
+### **情况 B：在 INSERT 中使用**
+
+```
+INSERT INTO QUERY_AUDIT (
+    QUERY_REFERENCE,
+    CREATED_BY
+)
+VALUES (
+    VARCHAR_FORMAT(CURRENT DATE, 'YYYYMMDD')
+    || '-'
+    || DIGITS(DECIMAL(NEXT VALUE FOR QUERY_REF_SEQ, 6, 0)),
+    'John'
+);
+```
+
+每插入一条记录，就会获取一个新的 Sequence 值。
+
+### **情况 C：获取序号后，Transaction Rollback**
+
+```
+VALUES NEXT VALUE FOR QUERY_REF_SEQ;
+-- 返回 4
+
+ROLLBACK;
+
+VALUES NEXT VALUE FOR QUERY_REF_SEQ;
+-- 返回 5，而不是 4
+```
+
+**Sequence 不受事务回滚影响。** 已经分配出去的数字不会被收回。
+
+## **2. 哪些操作不会使 Sequence 增加？**
+
+| 操作                           | Sequence 是否增加    |
+| ------------------------------ | -------------------- |
+| 普通 SELECT 查询               | 否                   |
+| 普通 INSERT（未引用 Sequence） | 否                   |
+| 普通 UPDATE                    | 否                   |
+| 普通 DELETE                    | 否                   |
+| `NEXT VALUE FOR`               | 是                   |
+| `PREVIOUS VALUE FOR`           | 否                   |
+| COMMIT                         | 否                   |
+| ROLLBACK                       | 否                   |
+| Java Backend 重启              | 不会因重启而主动增加 |
+
+其中：
+
+```
+VALUES PREVIOUS VALUE FOR QUERY_REF_SEQ;
+```
+
+获取当前数据库连接中最近一次分配的 Sequence 值，不会产生新的序号。该连接必须已经获取过该 Sequence 的值。
+
+## **3. 多个 Java Backend 实例同时调用呢？**
+
+Java Instance A
+
+NEXT VALUE
+
+Java Instance B
+
+NEXT VALUE
+
+Java Instance C
+
+NEXT VALUE
+
+**DB2 — QUERY_REF_SEQ**
+
+数据库统一管理序号分配
+
+Instance A
+
+# **101**
+
+Instance B
+
+# **102**
+
+Instance C
+
+# **103**
+
+示例分配顺序，实际哪个实例先获得号码取决于并发执行顺序。
+
+DB2 自动处理并发访问。在序列未循环或重置的情况下，不会将同一个序号分配给两个请求。
+
+不需要 Java 使用 `synchronized`、`AtomicInteger` 或其他锁机制。
+
+## **4. 对于你的 Audit Table**
+
+你只需要在 INSERT SQL 中使用：
+
+```
+NEXT VALUE FOR QUERY_REF_SEQ
+```
+
+这样，每次保存 Audit Record 时，DB2 就会分别完成：
+
+- Identity 自动生成 Primary Key。
+- Sequence 自动生成业务流水号。
+- 拼接日期并补齐六位数字。
+- 一次 INSERT 保存所有字段。
+
+两个自动递增机制完全独立，互不影响。
+
+**Sequence 可以理解为一个由 DB2 持久化管理、支持并发访问的全局计数器。** 只要没有其他程序调用这个 Sequence，它就只会在你的审计记录 INSERT 尝试获取序号时递增。即使 INSERT 最终失败，也可能消耗序号。
