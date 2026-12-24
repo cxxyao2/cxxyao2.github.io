@@ -346,4 +346,6 @@ public class ProductQueryService {
 
 这个方案满足你目前的业务需求，同时保持数据库结构简单。唯一需要明确写入设计限制的是：**服务在查询执行期间崩溃时，由于尚未 INSERT，该查询可能不会留下审计记录。**
 
+Insert once when the query finishes (or times out / fails / is cancelled)—do not normally UPDATE the table.
 
+Keep QUERY_AUDIT_LOG append-only so you don't pay DB2 UPDATE overhead, create log/index churn, or weaken audit integrity.
