@@ -10,3 +10,7 @@ Transform historical bugs into automated tests.
 • Write architectural constraints into Lint
 • Incorporate high-risk operations into the approval process
 • Let the agent verify, fix, and deliver itself.
+
+
+
+spin up a new agent
