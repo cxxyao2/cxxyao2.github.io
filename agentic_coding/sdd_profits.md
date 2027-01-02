@@ -14,7 +14,18 @@ constraints
 constitution
 1, mission
 2, tech stack
-3, roadmap 
+3, roadmap
+
+roadmap examles
+phase1, feedback form (now)
+goal: 1, let visitors submit feedback about the clinic
+
+- add feedback table to the database schema
+- seed a few example feedback entries
+- build 'feedbackForm' component（name, message..
+- add POST route to handle form submission.
+
+phase 2, customer review
 
 feature 1
 0, a good plan outline the approach
@@ -199,3 +210,11 @@ and assert key elements are visible.
 do a deep review: spawn multiple subagents to go
 through all the changes on the branch from three different perspectives
 and check if anything could be improved.
+
+Minimum Viable Product（最小可行产品）: mvp
+
+based on the MVP,
+did you find anything that needs clarification in the spec?
+
+heuristic:启发式
+use the same heuristic as file tagging to decide what to include in the MVP.
